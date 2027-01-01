@@ -1,0 +1,6 @@
+[tool.tipy]
+name = "SAXCE"
+description = "SAX chat"
+main = "src/main.py"
+target = "ce"
+bindir = "bin"

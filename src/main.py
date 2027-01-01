@@ -6,7 +6,7 @@
 
 from ti84 import file, font, graphics, keyboard, serial
 
-from tables import (FONT_BUILTIN, FONT_N, FONT_PACK, FONT_PX, FONT_UNNAMED, HINT_CHAT, HINT_NICK, KEPT,
+from tables import (FONT_BUILTIN, FONT_N, FONT_PX, FONT_UNNAMED, HINT_CHAT, HINT_NICK, KEPT,
                     KEY_DEL, KEY_LOWER, KEY_NUMBER, KEY_SEND, KEY_SHIFT, KEY_SPACE, KEY_SYM, LINKED,
                     MODE_ABC, MSG_LEN, MSG_START, MSG_TEXT, MORE, NICK_BAD, NICK_CANCEL, NICK_EMPTY,
                     NICK_HELP1, NICK_HELP2, NICK_HELP3, NICK_LABEL, NICK_SAVE, NICK_TITLE, NO_FONTS,
@@ -97,7 +97,7 @@ dirty = D_ALL
 osk_drawn_row = 1       # key drawn as selected last time
 osk_drawn_col = 0
 nick_changed = 0
-font_pn = 99            # chosen font: its pack (PN_*, or n for font.find(n)) ...
+font_pn = -1            # chosen font: PN_BUILTIN, or n for font.find(n) ...
 font_sub = 0            # ... and its number in that pack
 font_handle = 0
 line_h = 10
@@ -106,7 +106,6 @@ log_new = 0             # entries added since the log was last drawn
 # fonts y= cycles through, filled by find_fonts()
 FONTS_MAX = 24
 PN_BUILTIN = -1
-PN_SAXFONT = 99
 fl_pn = [0] * FONTS_MAX
 fl_sub = [0] * FONTS_MAX
 fl_count = 0
@@ -120,11 +119,9 @@ def mark(flags):
 # text
 
 def font_at(pn, sub):
-    # font `sub` of a pack: SAXFONT, the built-in font, or font.find(pn); 0 if missing
+    # font `sub` of a pack: the built-in font, or font.find(pn); 0 if missing
     if pn == PN_BUILTIN:
         return font.default()
-    if pn == PN_SAXFONT:
-        return font.load("SAXFONT", sub)
     pack = font.find(pn)
     return font.load(pack, sub) if pack else 0
 
@@ -142,21 +139,17 @@ def add_font(pn, sub):
 
 
 def find_fonts():
-    # every font y= can pick: SAXFONT's, then every other font pack's
-    # (any fontlibc pack on the calc), then the built-in one
+    # every font y= can pick: each font of every fontlibc pack on the calc,
+    # then the built-in one
     global fl_count
     fl_count = 0
-    for i in range(font.count("SAXFONT")):
-        add_font(PN_SAXFONT, i)
-    sax = font.load("SAXFONT", 0)
     n = 0
     while n < 40:
         pack = font.find(n)
         if pack == 0:
             break
-        if sax == 0 or font.load(pack, 0) != sax:
-            for i in range(font.count(pack)):
-                add_font(n, i)
+        for i in range(font.count(pack)):
+            add_font(n, i)
         n += 1
     fl_pn[fl_count] = PN_BUILTIN
     fl_sub[fl_count] = 0
@@ -367,7 +360,7 @@ def total_rows():
     return rows
 
 
-# irc nick rules
+# nick rules
 
 def nick_char_ok(code, first):
     if 97 <= code <= 122 or 65 <= code <= 90:
@@ -573,14 +566,12 @@ def draw_chat():
 
 # settings appvar
 # nick, 0, keyboard flag, font pack name, 0, font index
-# the pack name is "SAXFONT", "-" for the built-in font, or "#" and a
-# character '0' + n for the n-th font pack found
+# the pack name is "-" for the built-in font, or "#" and a character
+# '0' + n for the n-th font pack found
 
 def save_cfg():
     file.delete("SAXCFG")
-    if font_pn == PN_SAXFONT:
-        extra = MSG_LEN[FONT_PACK] + 2
-    elif font_pn == PN_BUILTIN:
+    if font_pn == PN_BUILTIN:
         extra = 2
     else:
         extra = 4
@@ -592,13 +583,7 @@ def save_cfg():
     file.write_byte("SAXCFG", at, 0)
     file.write_byte("SAXCFG", at + 1, osk_on)
     at += 2
-    if font_pn == PN_SAXFONT:
-        for i in range(MSG_LEN[FONT_PACK]):
-            file.write_byte("SAXCFG", at, MSG_TEXT[MSG_START[FONT_PACK] + i])
-            at += 1
-        file.write_byte("SAXCFG", at, 0)
-        file.write_byte("SAXCFG", at + 1, font_sub)
-    elif font_pn == PN_BUILTIN:
+    if font_pn == PN_BUILTIN:
         file.write_byte("SAXCFG", at, 45)
         file.write_byte("SAXCFG", at + 1, 0)
     else:
@@ -612,7 +597,7 @@ def save_cfg():
 def load_cfg():
     global nick_len, nick_changed, osk_on, font_pn, font_sub
     nick_len = 0
-    font_pn = PN_SAXFONT
+    font_pn = PN_BUILTIN        # older settings naming another font start here too
     font_sub = 0
     if not file.exists("SAXCFG"):
         return
@@ -637,13 +622,6 @@ def load_cfg():
     elif at + 3 < size and cfg[at] == 35 and cfg[at + 2] == 0 and cfg[at + 1] >= 48:
         font_pn = cfg[at + 1] - 48
         font_sub = cfg[at + 3]
-    elif at + MSG_LEN[FONT_PACK] + 1 < size and cfg[at + MSG_LEN[FONT_PACK]] == 0:
-        same = 1
-        for i in range(MSG_LEN[FONT_PACK]):
-            if cfg[at + i] != MSG_TEXT[MSG_START[FONT_PACK] + i]:
-                same = 0
-        if same:
-            font_sub = cfg[at + MSG_LEN[FONT_PACK] + 1]
 
 
 def log_number(slot, n):
@@ -672,14 +650,14 @@ def next_font():
     font_pn = fl_pn[pos]
     font_sub = fl_sub[pos]
     save_cfg()                  # also applies it
-    # "Font: DrSans 9px": the pack's family name and the font's height
+    # "Font: <family> 9px": the pack's family name and the font's height
     slot = log_start(K_STATUS)
     log_msg(slot, FONT_N)
     if font_pn == PN_BUILTIN:
         log_msg(slot, FONT_BUILTIN)
     else:
         at = slot * TEXT_MAX + log_text_len[slot]
-        got = font.family_codes(pack_of(font_pn), log_text, at, 24)
+        got = font.family_codes(font.find(font_pn), log_text, at, 24)
         for i in range(got):
             log_text[at + i] = clean(log_text[at + i])
         log_text_len[slot] += got
@@ -689,19 +667,6 @@ def next_font():
     log_number(slot, font.height(font_handle))
     log_msg(slot, FONT_PX)
 
-
-def pack_of(pn):
-    # the font pack behind a font list entry, for font.family_codes
-    if pn != PN_SAXFONT:
-        return font.find(pn)
-    sax = font.load("SAXFONT", 0)
-    n = 0
-    while n < 40:
-        pack = font.find(n)
-        if pack == 0 or font.load(pack, 0) == sax:
-            return pack
-        n += 1
-    return 0
 
 
 # keys

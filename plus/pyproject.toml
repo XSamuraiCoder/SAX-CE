@@ -1,0 +1,6 @@
+[tool.tipy]
+name = "SAXPLUS"
+description = "SAX chat (84 Plus)"
+main = "src/main.py"
+target = "classic"
+bindir = "bin"

@@ -37,7 +37,6 @@ MESSAGES = {
     "KEY_SPACE": "Space",
     "KEY_DEL": "Del",
     "KEY_SEND": "Send",
-    "FONT_PACK": "SAXFONT",
     "FONT_N": "Font: ",
     "FONT_BUILTIN": "built-in",
     "FONT_UNNAMED": "unnamed",

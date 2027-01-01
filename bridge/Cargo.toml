@@ -1,0 +1,21 @@
+[package]
+name = "saxce-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.1"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+getrandom = "0.4.4"
+roxmltree = "0.21.3"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.158"
+serialport = "4.10.1"
+tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+ureq = { version = "3.6.1", features = ["cookies"] }
+webpki-roots = "1.0.12"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

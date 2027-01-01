@@ -1,5 +1,8 @@
-calc/bin/
-node_modules/
-__pycache__/
 *.pyc
+__pycache__/
+bin/
 dist/
+plus/bin/
+*.zip
+bridge/target/
+c/obj/

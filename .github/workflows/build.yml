@@ -9,7 +9,34 @@ permissions:
   contents: write
 
 jobs:
+  bridge:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install libudev
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libudev-dev > /dev/null
+
+      - name: Test and build the bridge
+        run: |
+          rustup update stable --no-self-update
+          cargo test --release --locked --manifest-path bridge/Cargo.toml
+          cargo build --release --locked --manifest-path bridge/Cargo.toml
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bridge-${{ runner.os }}
+          path: |
+            bridge/target/release/saxce-bridge
+            bridge/target/release/saxce-bridge.exe
+          if-no-files-found: error
+
   release:
+    needs: bridge
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -18,26 +45,49 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build
-        working-directory: calc
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bridge-*
+          path: built
+          merge-multiple: true
+
+      - name: Build the CE program
+        run: |
+          curl -sSfL https://github.com/CE-Programming/toolchain/releases/download/v15.0/CEdev-Linux.tar.gz \
+            | tar xz -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/CEdev/bin:$PATH" make -C c
+
+      - name: Build the TI-84 Plus program
         run: |
           pip install "tipy-asm @ git+https://github.com/XSamuraiCoder/TIpy-asm@v1.1.2"
-          tipy-asm build
+          # it is assembled with SPASM-ng
+          sudo apt-get install -y -qq libgmp-dev libssl-dev > /dev/null
+          git clone -q --depth 1 https://github.com/alberthdev/spasm-ng.git "$RUNNER_TEMP/spasm-ng"
+          make -s -C "$RUNNER_TEMP/spasm-ng"
+          export PATH="$RUNNER_TEMP/spasm-ng:$PATH"
+          (cd plus && tipy-asm build)
 
-      - name: Pack with README.txt
+      - name: Pack with README.txt and the bridge
         run: |
-          mkdir pack
-          cp calc/bin/SAXCE.8xp calc/bin/SAXFONT.8xv pack/
-          sed 's/$/\r/' calc/README.txt > pack/README.txt
-          (cd pack && zip -9 ../SAXCE.zip SAXCE.8xp SAXFONT.8xv README.txt)
+          chmod +x built/saxce-bridge
+          for d in ce plus; do
+            mkdir -p pack/$d/bridge
+            cp built/saxce-bridge built/saxce-bridge.exe python/saxce.py pack/$d/bridge/
+          done
+          cp c/bin/SAXCE.8xp pack/ce/
+          sed 's/$/\r/' README.txt > pack/ce/README.txt
+          cp plus/bin/SAXPLUS.8xp pack/plus/
+          sed 's/$/\r/' plus/README.txt > pack/plus/README.txt
+          (cd pack/ce && zip -9 -r ../../SAXCE.zip SAXCE.8xp README.txt bridge)
+          (cd pack/plus && zip -9 -r ../../SAXPLUS.zip SAXPLUS.8xp README.txt bridge)
 
       - name: Publish to Latest release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --cleanup-tag --yes || true
-          gh release create latest SAXCE.zip \
+          gh release create latest SAXCE.zip SAXPLUS.zip \
             --target "$GITHUB_SHA" \
             --title "Latest" \
-            --notes "SAXCE built from ${GITHUB_SHA::7}. Unzip and send SAXCE.8xp and SAXFONT.8xv to your calculator; README.txt explains the rest." \
+            --notes "Built from ${GITHUB_SHA::7}. SAXCE.zip is for the TI-84 Plus CE, SAXPLUS.zip for the TI-84 Plus / Plus SE. Each has the PC bridge for Windows and Linux in bridge/ and a README.txt that explains the rest. The CE program needs the CE C libraries (clibs.8xg) on the calculator." \
             --latest
