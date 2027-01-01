@@ -32,7 +32,8 @@ pub fn run() -> eframe::Result {
             .with_inner_size([470.0, 520.0])
             .with_min_inner_size([420.0, 480.0])
             .with_app_id("saxce-bridge")
-            .with_title("SAX-CE Bridge"),
+            .with_title("SAX-CE Bridge")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
     };
     eframe::run_native("SAX-CE Bridge", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))

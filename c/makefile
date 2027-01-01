@@ -1,4 +1,5 @@
 NAME = SAXCE
+ICON = icon.png
 DESCRIPTION = "SAX chat"
 COMPRESSED = NO
 
