@@ -242,7 +242,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 card(ui, "Calculator", |ui| self.calculator(ui));
                 card(ui, "Chat connection", |ui| self.connection(ui));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.vertical_centered(|ui| {
                     let running = self.bridge.is_some();
                     let label = if running { "Stop" } else { "Start" };
                     let button = egui::Button::new(RichText::new(label).strong().color(Color32::BLACK))

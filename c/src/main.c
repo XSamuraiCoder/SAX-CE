@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <ti/getcsc.h>
+#include <time.h>
 
 #define NICK_MAX 8
 #define WHO_MAX 15
@@ -311,6 +312,8 @@ static srl_device_t srl;
 static uint8_t srl_buf[2048];
 static bool linked;
 static bool usb_ok;
+static uint8_t hellos_left;     /* repeats until the bridge is heard from */
+static clock_t hello_at;
 
 static usb_error_t on_usb(usb_event_t event, void *data, usb_callback_data_t *cb)
 {
@@ -358,10 +361,13 @@ static void send_hello(void)
 {
     if (nick_len)
         send_line('H', nick, nick_len);
+    hello_at = clock();
 }
 
 static void handle_line(const char *line, int n)
 {
+    if (n)
+        hellos_left = 0;        /* the bridge is there */
     if (n >= 1 && line[0] == 'R' && (n == 1 || line[1] == ' ')) {
         send_hello();
         return;
@@ -399,10 +405,16 @@ static void poll_serial(void)
         was_linked = linked;
         rx_len = 0;
         log_status(linked ? "USB connected" : "USB disconnected");
+        hellos_left = linked ? 10 : 0;
         send_hello();
     }
     if (!linked)
         return;
+    /* a hello sent before the computer opens the port is lost: say it again */
+    if (hellos_left && clock() - hello_at >= CLOCKS_PER_SEC) {
+        hellos_left--;
+        send_hello();
+    }
     char chunk[64];
     /* capped so keys still get read during a flood */
     for (uint8_t pass = 0; pass < 16; pass++) {

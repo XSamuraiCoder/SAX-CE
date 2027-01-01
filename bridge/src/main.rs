@@ -65,7 +65,8 @@ fn cli(args: &[String]) -> Result<(), String> {
         Event::Chat { who, text, .. } => println!("<{who}> {text}"),
         Event::Log(s) | Event::Status(s) => println!("{s}"),
         Event::Failed => std::process::exit(1),
-        _ => {}
+        Event::Net(state, detail) => println!("[net] {state:?} {detail}"),
+        Event::Calc(state, detail) => println!("[calc] {state:?} {detail}"),
     }));
     println!("Type a message and press Enter to send it as the calculator's user; Ctrl+C quits.");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {

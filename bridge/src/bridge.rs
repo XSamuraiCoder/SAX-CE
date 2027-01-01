@@ -13,6 +13,7 @@ use crate::xmpp::Xmpp;
 use serde_json::Value;
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,18 @@ pub enum Command {
     Stop,
 }
 
+/// The open port, shared with the Handle so stopping can close it at once,
+/// even while the bridge thread is stuck connecting.
+#[derive(Default)]
+struct Slot {
+    port: Option<Box<dyn Port>>,
+    stopped: bool,
+}
+
+type SharedSlot = Arc<Mutex<Slot>>;
+
 pub struct Handle {
+    slot: SharedSlot,
     pub commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
 }
@@ -41,6 +53,10 @@ impl Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         self.send(Command::Stop);
+        if let Ok(mut s) = self.slot.lock() {
+            s.stopped = true;
+            s.port = None; // release the calculator now
+        }
         // a connect attempt can block for 20 s; don't hold the window up for it
         if let Some(t) = self.thread.take() {
             let end = Instant::now() + Duration::from_secs(3);
@@ -58,13 +74,14 @@ pub fn start(cfg: Config, password: String, on_event: OnEvent) -> Handle {
 pub fn start_with(cfg: Config, password: String, on_event: OnEvent, open: OpenPort,
                   fetch: FetchParams) -> Handle {
     let (commands, rx) = mpsc::channel();
+    let slot = SharedSlot::default();
     let bridge = Bridge {
-        cfg, on_event, open, xmpp: None, irc: None, port: None, buf: Vec::new(), greeted: false,
+        cfg, on_event, open, xmpp: None, irc: None, slot: slot.clone(), buf: Vec::new(), greeted: false,
         nick: String::new(), early_nick: String::new(), last_ask: Instant::now() - Duration::from_secs(1),
-        next_scan: Instant::now(), want_serial: true, last_error: String::new(),
+        next_scan: Instant::now(), want_serial: true, joined: None, last_error: String::new(),
     };
     let thread = std::thread::spawn(move || bridge.run(rx, password, fetch));
-    Handle { commands, thread: Some(thread) }
+    Handle { slot, commands, thread: Some(thread) }
 }
 
 struct Bridge {
@@ -73,7 +90,7 @@ struct Bridge {
     open: OpenPort,
     xmpp: Option<Xmpp>,
     irc: Option<Irc>,
-    port: Option<Box<dyn Port>>,
+    slot: SharedSlot,
     buf: Vec<u8>,
     greeted: bool,
     nick: String,
@@ -81,6 +98,7 @@ struct Bridge {
     last_ask: Instant,
     next_scan: Instant,
     want_serial: bool,
+    joined: Option<String>, // what we're connected to, while we are
     last_error: String,
 }
 
@@ -169,20 +187,27 @@ impl Bridge {
                     }
                     self.emit(Event::Chat { who, text, mine });
                 }
+                Event::Net(state, detail) => {
+                    self.joined = (state == NetState::Joined).then(|| detail.clone());
+                    self.emit(Event::Net(state, detail));
+                }
                 other => self.emit(other),
             }
         }
     }
 
     fn calc_write(&mut self, line: &str) {
-        let Some(p) = self.port.as_mut() else { return };
-        if p.send(format!("{line}\n").as_bytes()).is_err() {
+        let sent = match self.slot.lock().unwrap().port.as_mut() {
+            Some(p) => p.send(format!("{line}\n").as_bytes()),
+            None => return,
+        };
+        if sent.is_err() {
             self.serial_close(Some("Calculator unplugged."));
         }
     }
 
     fn serial_close(&mut self, why: Option<&str>) {
-        if self.port.take().is_none() {
+        if self.slot.lock().unwrap().port.take().is_none() {
             return;
         }
         self.greeted = false;
@@ -201,20 +226,28 @@ impl Bridge {
     }
 
     fn serial_step(&mut self) {
-        if self.port.is_none() {
+        if self.slot.lock().unwrap().port.is_none() {
             if !self.want_serial || Instant::now() < self.next_scan {
                 return;
             }
             self.next_scan = Instant::now() + Duration::from_secs(1);
             let Some(device) = self.find_port() else { return };
             match (self.open)(&device) {
-                Ok(p) => self.port = Some(p),
+                Ok(p) => {
+                    let mut slot = self.slot.lock().unwrap();
+                    if slot.stopped {
+                        return;
+                    }
+                    slot.port = Some(p);
+                }
                 Err(e) => {
                     let denied = e.kind() == io::ErrorKind::PermissionDenied
                         || e.to_string().contains("Permission denied");
                     let (detail, fix) = if denied && cfg!(target_os = "linux") {
                         (format!("no permission to open {device}"),
                          "Fix: sudo usermod -aG dialout $USER, then log out and back in.")
+                    } else if e.to_string().to_lowercase().contains("busy") {
+                        (format!("{device} is busy: another program (another bridge?) has it"), "")
                     } else {
                         (format!("can't open {device}: {e}"), "")
                     };
@@ -243,8 +276,11 @@ impl Bridge {
             self.last_ask = Instant::now();
         }
         let mut data = [0u8; 4096];
-        let Some(p) = self.port.as_mut() else { return };
-        match p.poll_read(&mut data) {
+        let got = match self.slot.lock().unwrap().port.as_mut() {
+            Some(p) => p.poll_read(&mut data),
+            None => return,
+        };
+        match got {
             Ok(n) => self.buf.extend_from_slice(&data[..n]),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
             Err(_) => return self.serial_close(Some("Calculator unplugged.")),
@@ -274,6 +310,11 @@ impl Bridge {
             self.nick = n.clone();
             self.emit(Event::Calc(CalcState::Ok, n.clone()));
             self.log(format!("[calc] hello from {n}"));
+            // SAXCE may have just been reopened: tell it where things stand
+            if let Some(to) = &self.joined {
+                let line = format!("S Connected: {}", ascii_clean(to, TEXT_MAX));
+                self.calc_write(&line);
+            }
             if self.cfg.str("last_nick") != n {
                 // only this key: what the window saved since starting stays
                 self.cfg.set("last_nick", n.clone());
@@ -295,6 +336,7 @@ impl Bridge {
             if text.is_empty() {
                 return;
             }
+            self.log(format!("[calc] says: {text}"));
             if let Some(x) = self.xmpp.as_mut() {
                 x.say(text);
             } else if let Some(i) = self.irc.as_mut() {

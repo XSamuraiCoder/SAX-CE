@@ -77,6 +77,16 @@ fn esc(s: &str) -> String {
     out
 }
 
+/// A random (version 4) UUID, the kind of message id the web client uses.
+fn uuid() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
 /// The entities the web client decodes in message bodies (a second time).
 fn decode_entities(s: &str) -> String {
     const ENTITIES: [(&str, char); 10] = [
@@ -287,14 +297,15 @@ impl Xmpp {
     }
 
     fn send_chat(&mut self, text: String) {
-        let id = self.next_id();
+        let id = uuid();
         self.sent_ids.push(id.clone());
         if self.sent_ids.len() > 50 {
             self.sent_ids.remove(0);
         }
-        let x = format!(r#"<message to="{}" type="groupchat" id="{id}"><body>{}</body></message>"#,
+        let x = format!(r#"<message to="{}" type="groupchat" id="{id}"><body>{}</body><x xmlns="jabber:x:event"><composing/></x></message>"#,
                         esc(&self.room), esc(&text));
         self.raw(x);
+        self.out.push(Event::Log(format!("[sax] sent to {} as {}", self.room, self.nick)));
         self.out.push(Event::Chat { who: self.nick.clone(), text, mine: true });
     }
 
@@ -505,8 +516,12 @@ impl Xmpp {
             let short = room.split('@').next().unwrap_or("");
             return self.fail(format!("Can't join {short} as {}: {reason}.", self.nick));
         }
-        let me = child(el, "x").is_some_and(|x| x.children().any(|s| s.attribute("code") == Some("110")));
-        if me && !self.joined {
+        // status 110 marks our own presence; it can be in any of several <x> elements
+        let me = el.children()
+            .filter(|c| c.tag_name().name() == "x")
+            .any(|x| x.children().any(|s| s.attribute("code") == Some("110")));
+        // failing that, our own name showing up (not leaving) means we're in
+        if (me || (who == self.nick && el.attribute("type").is_none())) && !self.joined {
             self.joined = true;
             self.nick = who.into();
             self.net(NetState::Joined, format!("SAX as {who}"));
@@ -515,7 +530,8 @@ impl Xmpp {
     }
 
     fn handle_message(&mut self, el: Node) {
-        if el.attribute("type") != Some("groupchat") {
+        let kind = el.attribute("type");
+        if kind != Some("groupchat") && kind != Some("error") {
             return;
         }
         let from = el.attribute("from").unwrap_or("");
@@ -523,11 +539,14 @@ impl Xmpp {
         if !room.eq_ignore_ascii_case(&self.room) {
             return;
         }
+        // a refusal carries our own id back, so look for it before skipping echoes
         if let Some(err) = child(el, "error") {
-            return self.status(format!("XMPP error: {}", condition(err)));
+            return self.status(format!("SAX refused a message: {}.", condition(err)));
         }
         if el.attribute("id").is_some_and(|id| self.sent_ids.iter().any(|s| s == id)) {
-            return; // the room echoing our own message back
+            // the room sending our own message back: proof that it arrived
+            self.out.push(Event::Log("[sax] the room received it".into()));
+            return;
         }
         let Some(body) = child(el, "body").and_then(|b| b.text()) else { return };
         if who.is_empty() {
